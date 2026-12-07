@@ -1,6 +1,7 @@
-# Use for benchmarks: no --reload, so the file watcher does not skew results.
-#   docker compose -f docker-compose.yml -f docker-compose.bench.yml up --build
+# Benchmark mode: no --reload; worker count comes from the WORKERS env var (default 1).
+#   PowerShell:  $env:WORKERS=4
+#   then:        docker compose -f docker-compose.yml -f docker-compose.bench.yml up --build
 services:
   api:
-    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4"]
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${WORKERS:-1}"]
     volumes: []

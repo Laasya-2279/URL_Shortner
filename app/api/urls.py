@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from app.api.schemas import CreateUrlRequest, UrlResponse
+from app.core.cache import get_cache
 from app.core.config import settings
 from app.core.db import get_db
 from app.models.url import Url, utcnow
@@ -50,9 +51,10 @@ def get_url(short_code: str, db: Session = Depends(get_db)):
 
 
 @router.delete("/{short_code}", status_code=204)
-def delete_url(short_code: str, db: Session = Depends(get_db)):
+def delete_url(short_code: str, db: Session = Depends(get_db), cache=Depends(get_cache)):
     url = shortener.get_by_code(db, short_code)
     if url is None:
         raise HTTPException(404, "Not found")
     shortener.disable(db, url)
+    cache.delete(short_code)  # DB first, then invalidate; see ADR-002 for the race window
     return Response(status_code=204)
