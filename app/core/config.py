@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     code_length: int = 7
     max_code_retries: int = 5
     max_url_length: int = 2048
+    cache_enabled: bool = True  # set CACHE_ENABLED=false to benchmark without the cache
     cache_ttl_seconds: int = 3600
     redis_timeout_seconds: float = 0.2
 

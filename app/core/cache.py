@@ -56,8 +56,23 @@ class RedisCache:
             log.warning("cache delete failed (ignored): %s", e)
 
 
+class NullCache:
+    """Cache that never stores anything. Used to benchmark the no-cache baseline."""
+
+    def get_url(self, code: str) -> str | None:
+        return None
+
+    def set_url(self, code: str, long_url: str, expires_at: datetime | None = None) -> None:
+        pass
+
+    def delete(self, code: str) -> None:
+        pass
+
+
 @lru_cache
-def get_cache() -> RedisCache:
+def get_cache():
+    if not settings.cache_enabled:
+        return NullCache()
     client = redis.Redis.from_url(
         settings.redis_url,
         decode_responses=True,
