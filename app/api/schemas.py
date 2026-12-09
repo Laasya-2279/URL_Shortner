@@ -26,3 +26,15 @@ class UrlResponse(BaseModel):
     created_at: datetime
     expires_at: datetime | None
     is_active: bool
+
+
+class ReferrerCount(BaseModel):
+    referrer: str
+    clicks: int
+
+
+class StatsResponse(BaseModel):
+    short_code: str
+    total_clicks: int
+    clicks_last_24h: int
+    top_referrers: list[ReferrerCount]

@@ -7,32 +7,22 @@ from sqlalchemy.pool import StaticPool
 from app.core.cache import get_cache
 from app.core.db import Base, get_db
 from app.main import app
-
-
-class FakeCache:
-    """In-memory stand-in for RedisCache so tests never need Redis."""
-
-    def __init__(self):
-        self.store = {}
-
-    def get_url(self, code):
-        return self.store.get(code)
-
-    def set_url(self, code, long_url, expires_at=None):
-        self.store[code] = long_url
-
-    def delete(self, code):
-        self.store.pop(code, None)
+from app.services.analytics import get_recorder
+from tests.fakes import FakeCache, FakeRecorder
 
 
 @pytest.fixture()
-def db_session():
+def session_factory():
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-    session = Session()
+    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+@pytest.fixture()
+def db_session(session_factory):
+    session = session_factory()
     yield session
     session.close()
 
@@ -43,11 +33,18 @@ def fake_cache():
 
 
 @pytest.fixture()
-def client(db_session, fake_cache):
+def fake_recorder():
+    return FakeRecorder()
+
+
+@pytest.fixture()
+def client(db_session, fake_cache, fake_recorder):
     def override_db():
         yield db_session
 
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_cache] = lambda: fake_cache
+    app.dependency_overrides[get_recorder] = lambda: fake_recorder
+    # no `with` block: skip lifespan so tests never start the background thread or touch Postgres
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()

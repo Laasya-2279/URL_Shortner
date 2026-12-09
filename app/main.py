@@ -3,15 +3,17 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api import redirect, urls
-from app.core.db import Base, engine
+from app.services.analytics import get_recorder
 import app.models  # noqa: F401  (register models)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Phase 1 only: create tables directly. Replaced by Alembic migrations next.
-    Base.metadata.create_all(bind=engine)
+    # Schema is managed by Alembic (`alembic upgrade head`), not create_all.
+    recorder = get_recorder()
+    recorder.start()  # background thread that batches click events into Postgres
     yield
+    recorder.stop()  # flush whatever is still queued
 
 
 app = FastAPI(title="URL Shortener", lifespan=lifespan)
