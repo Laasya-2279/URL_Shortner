@@ -10,7 +10,21 @@ Run via benchmarks/run_matrix.ps1, or by hand:
   locust -f tests/load/locustfile.py --host http://localhost:8000 --headless \
     -u 50 -r 50 -t 60s --reset-stats --only-summary --csv benchmarks/results/manual
 """
+"""Load test: read-heavy mix (95% redirects, 5% creates).
+
+- FastHttpUser: cheaper per request than HttpUser, so the load generator is less likely to
+  be the bottleneck.
+- Links are seeded ONCE at test start (plain `requests`, not counted in stats) and every
+  user reads from that shared pool.
+- Redirects are NEVER followed. Each redirect request must return 302, otherwise it is
+  reported as a failure (so a followed redirect to example.com cannot silently skew results).
+
+Run via benchmarks/run_matrix.ps1, or by hand:
+  locust -f tests/load/locustfile.py --host http://localhost:8000 --headless \
+    -u 50 -r 50 -t 60s --reset-stats --only-summary --csv benchmarks/results/manual
+"""
 import random
+import json
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -42,9 +56,24 @@ def seed_links(environment, **kwargs):
 class ShortenerUser(FastHttpUser):
     wait_time = between(0.01, 0.1)
 
+    def on_start(self):
+        # Locust 2.32.x reads `client.redirect_resonse_codes` (sic) inside
+        # FastHttpSession.request() and crashes if the installed geventhttpclient only has
+        # the correctly spelled `redirect_response_codes`. Set both, to an empty tuple, so the
+        # attribute exists and redirects are never followed.
+        ua = self.client.client
+        ua.redirect_resonse_codes = ()
+        ua.redirect_response_codes = ()
+
     @task(95)
     def redirect(self):
-        self.client.get(f"/{random.choice(CODES)}", allow_redirects=False, name="GET /[code]")
+        with self.client.get(
+            f"/{random.choice(CODES)}", name="GET /[code]", catch_response=True
+        ) as r:
+            if r.status_code == 302:
+                r.success()
+            else:
+                r.failure(f"expected 302, got {r.status_code}")
 
     @task(5)
     def create(self):
@@ -54,4 +83,4 @@ class ShortenerUser(FastHttpUser):
             name="POST /api/v1/urls",
         )
         if r.status_code == 201:
-            CODES.append(r.json()["short_code"])
+            CODES.append(json.loads(r.text)["short_code"])
