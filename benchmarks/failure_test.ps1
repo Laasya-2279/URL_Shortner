@@ -1,19 +1,23 @@
-# Redis failure test: kills or freezes Redis in the middle of a load test and shows what the
-# redirect path does. Three scenarios, 1 worker, cache on:
-#   redis_stop_breaker     docker stop  (connection refused: fails fast), breaker on
-#   redis_pause_nobreaker  docker pause (Redis hangs: every call waits for the timeout), breaker off
-#   redis_pause_breaker    docker pause, breaker on
+# Redis failure test: breaks Redis in the middle of a load test and shows what the redirect
+# path does. Scenarios (1 worker, cache on):
+#   redis_stop_breaker     docker stop: Redis disappears and calls fail fast, breaker on
+#   redis_hang_nobreaker   CLIENT PAUSE: Redis stays up but stops answering, so every call waits
+#                          for the 200 ms timeout, breaker off
+#   redis_hang_breaker     CLIENT PAUSE, breaker on
+# (`docker pause` was tried first and did NOT make calls hang in this setup, so CLIENT PAUSE is used.)
+# By default only the two hang scenarios run; pass -Only to choose others.
 # Usage (venv active, Docker Desktop running), from the project root:
 #   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 #   .\benchmarks\failure_test.ps1
 # Takes about 6-7 minutes. Results go to benchmarks/results/failure/.
-param([int]$Users = 50, [int]$Seconds = 90, [int]$FaultAt = 28, [int]$RestoreAt = 58)
+param([int]$Users = 50, [int]$Seconds = 90, [int]$FaultAt = 28, [int]$RestoreAt = 58,
+      [string[]]$Only = @("redis_hang_nobreaker", "redis_hang_breaker"))
 
 $scenarios = @(
-    @{ Name = "redis_stop_breaker";    Fault = "stop";  Threshold = 3 },
-    @{ Name = "redis_pause_nobreaker"; Fault = "pause"; Threshold = 1000000 },
-    @{ Name = "redis_pause_breaker";   Fault = "pause"; Threshold = 3 }
-)
+    @{ Name = "redis_stop_breaker";   Fault = "stop"; Threshold = 3 },
+    @{ Name = "redis_hang_nobreaker"; Fault = "hang"; Threshold = 1000000 },
+    @{ Name = "redis_hang_breaker";   Fault = "hang"; Threshold = 3 }
+) | Where-Object { $Only -contains $_.Name }
 $outDir = "benchmarks/results/failure"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
@@ -69,9 +73,17 @@ foreach ($s in $scenarios) {
     $faultJob = Start-Job -ScriptBlock {
         param($rid, $fault, $a, $b)
         Start-Sleep -Seconds $a
-        if ($fault -eq "stop") { docker stop $rid | Out-Null } else { docker pause $rid | Out-Null }
-        Start-Sleep -Seconds ($b - $a)
-        if ($fault -eq "stop") { docker start $rid | Out-Null } else { docker unpause $rid | Out-Null }
+        if ($fault -eq "stop") {
+            docker stop $rid | Out-Null
+            Start-Sleep -Seconds ($b - $a)
+            docker start $rid | Out-Null
+        } else {
+            # Redis keeps accepting connections but blocks every command for the whole window,
+            # then recovers on its own when the pause expires.
+            $ms = ($b - $a) * 1000
+            docker exec $rid redis-cli client pause $ms all | Out-Null
+            Start-Sleep -Seconds ($b - $a)
+        }
     } -ArgumentList $rid, $s.Fault, $FaultAt, $RestoreAt
 
     locust -f tests/load/locustfile.py --host http://localhost:8000 --headless `
@@ -80,8 +92,7 @@ foreach ($s in $scenarios) {
 
     Receive-Job -Job $faultJob -Wait | Out-Null
     Remove-Job $faultJob
-    docker unpause $rid 2>&1 | Out-Null   # make sure Redis is back whatever happened
-    docker start $rid 2>&1 | Out-Null
+    docker start $rid 2>&1 | Out-Null   # make sure Redis is running whatever happened
 
     Show-Windows "$outDir/$($s.Name)_stats_history.csv" $s.Name
 }
